@@ -10,7 +10,6 @@ import {
   Palette,
   ShieldCheck,
   Bell,
-  Database,
   AlertTriangle,
   Save,
   Trash2,
@@ -32,7 +31,6 @@ import { ProfileSettings } from "@/components/settings/ProfileSettings";
 import { AppearanceSettings } from "@/components/settings/AppearanceSettings";
 import { SecuritySettings } from "@/components/settings/SecuritySettings";
 import { NotificationSettings } from "@/components/settings/NotificationSettings";
-import { BackupSettings } from "@/components/settings/BackupSettings";
 import { StatusAndServiceSettings } from "@/components/settings/StatusAndServiceSettings";
 
 export default function SettingsPage() {
@@ -62,7 +60,8 @@ export default function SettingsPage() {
       return () => clearTimeout(timer);
     }
   }, [searchParams, setSearchParams]);
-  const urlTab = searchParams.get("tab");
+  const rawUrlTab = searchParams.get("tab");
+  const urlTab = rawUrlTab === "backup" ? null : rawUrlTab;
 
   const [activeTab, setActiveTab] = useState(
     urlTab || (user?.is_temp_commander ? "appearance" : "profile"),
@@ -99,17 +98,6 @@ export default function SettingsPage() {
   }, [user]);
 
   const [isSaving, setIsSaving] = useState(false);
-  const [isBackingUp, setIsBackingUp] = useState(false);
-  const [isServerBackingUp, setIsServerBackingUp] = useState(false);
-  const [isRestoring, setIsRestoring] = useState(false);
-
-  // Backup Config State
-  const [backupConfig, setBackupConfig] = useState({
-    enabled: false,
-    interval_days: 1,
-    max_backups: 15,
-    last_backup: null,
-  });
 
   // System Settings State
   const [systemSettings, setSystemSettings] = useState<Record<string, any>>({});
@@ -131,168 +119,6 @@ export default function SettingsPage() {
       toast.success("הגדרת מערכת עודכנה");
     } catch {
       toast.error("שגיאה בשמירת הגדרת מערכת");
-    }
-  };
-
-  const [backups, setBackups] = useState<any[]>([]);
-  const [isLoadingBackups, setIsLoadingBackups] = useState(false);
-
-  const fetchBackups = async () => {
-    if (!user?.is_admin) return;
-    setIsLoadingBackups(true);
-    try {
-      const res = await apiClient.get("/admin/backup/list");
-      setBackups(res.data);
-    } catch (err) {
-      console.error("Failed to load backups list", err);
-    } finally {
-      setIsLoadingBackups(false);
-    }
-  };
-
-  useEffect(() => {
-    if (activeTab === "backup" && user?.is_admin) {
-      apiClient
-        .get("/admin/backup/config")
-        .then((res) => setBackupConfig(res.data))
-        .catch((err) => console.error("Failed to load backup config", err));
-      
-      fetchBackups();
-    }
-  }, [activeTab, user]);
-
-  const updateBackupConfig = async (key: string, value: any) => {
-    const newConfig = { ...backupConfig, [key]: value };
-    setBackupConfig(newConfig);
-    try {
-      await apiClient.post("/admin/backup/config", newConfig);
-      toast.success("הגדרות הגיבוי עודכנו");
-    } catch {
-      toast.error("שגיאה בשמירת הגדרות");
-    }
-  };
-
-  const handleBackup = async () => {
-    setIsBackingUp(true);
-    try {
-      const response = await apiClient.get("/admin/backup", {
-        responseType: "blob",
-      });
-
-      // יצירת לינק להורדה
-      const url = window.URL.createObjectURL(new Blob([response.data]));
-      const link = document.createElement("a");
-      link.href = url;
-      const date = new Date().toISOString().split("T")[0];
-      link.setAttribute("download", `matzevet_backup_${date}.sql`);
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-
-      toast.success("הגיבוי הושלם בהצלחה");
-      fetchBackups(); // Refresh list
-    } catch (err) {
-      toast.error("שגיאה בביצוע הגיבוי");
-      console.error(err);
-    } finally {
-      setIsBackingUp(false);
-    }
-  };
-
-  const handleServerBackupNow = async () => {
-    setIsServerBackingUp(true);
-    try {
-      const { data } = await apiClient.post("/admin/backup/now");
-      if (data.success) {
-        toast.success("גיבוי בוצע בהצלחה", {
-          description: `נשמר בשם: ${data.file.split(/[\\/]/).pop()}`,
-        });
-        setBackupConfig((prev) => ({
-          ...prev,
-          last_backup: data.last_backup,
-        }));
-        fetchBackups(); // Refresh list
-      }
-    } catch (e) {
-      toast.error("שגיאה בביצוע הגיבוי");
-    } finally {
-      setIsServerBackingUp(false);
-    }
-  };
-
-  const handleDownloadBackupFile = async (filename: string) => {
-    try {
-      const response = await apiClient.get(`/admin/backup/download/${filename}`, {
-        responseType: "blob",
-      });
-      const url = window.URL.createObjectURL(new Blob([response.data]));
-      const link = document.createElement("a");
-      link.href = url;
-      link.setAttribute("download", filename);
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      toast.success("הקובץ הורד בהצלחה");
-    } catch (err) {
-      toast.error("שגיאה בהורדת הקובץ");
-    }
-  };
-
-  const handleToggleLockBackup = async (filename: string) => {
-    try {
-      const { data } = await apiClient.post(`/admin/backup/lock/${filename}`);
-      toast.success(data.action === "locked" ? "הקובץ ננעל בהצלחה" : "נעילת הקובץ שוחררה");
-      fetchBackups();
-    } catch (err) {
-      toast.error("שגיאה בעדכון נעילת הקובץ");
-    }
-  };
-
-  const handleDeleteBackupFile = async (filename: string) => {
-    if (!confirm(`האם אתה בטוח שברצונך למחוק את קובץ הגיבוי ${filename}?`)) return;
-    try {
-      await apiClient.delete(`/admin/backup/delete/${filename}`);
-      toast.success("קובץ הגיבוי נמחק בהצלחה");
-      fetchBackups();
-    } catch (err) {
-      toast.error(extractErrorMessage(err, "שגיאה במחיקת הקובץ"));
-    }
-  };
-
-  const handleRestore = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-
-    if (
-      !confirm(
-        "האם אתה בטוח שברצונך לשחזר נתונים? פעולה זו תדרוס את כל המידע הקיים!",
-      )
-    ) {
-      event.target.value = ""; // איפוס הקלט
-      return;
-    }
-
-    setIsRestoring(true);
-    const formData = new FormData();
-    formData.append("file", file);
-
-    try {
-      await apiClient.post("/admin/restore", formData, {
-        headers: {
-          "Content-Type": "multipart/form-data",
-        },
-      });
-      toast.success("הנתונים שוחזרו בהצלחה", {
-        description: "רענן את הדף כדי לראות את השינויים",
-      });
-      // רענון אוטומטי של הדף לאחר השחזור
-      setTimeout(() => window.location.reload(), 2000);
-    } catch (err) {
-      toast.error("שגיאה בשחזור הנתונים");
-      console.error(err);
-    } finally {
-      setIsRestoring(false);
-      event.target.value = "";
     }
   };
 
@@ -646,14 +472,6 @@ export default function SettingsPage() {
               onClick={() => handleTabChange("notifications")}
             />
           )}
-          {user?.is_admin && (
-            <TabItem
-              id="backup-tab"
-              label="גיבוי ושחזור"
-              active={activeTab === "backup"}
-              onClick={() => handleTabChange("backup")}
-            />
-          )}
         </div>
 
         {/* Content Area */}
@@ -746,24 +564,6 @@ export default function SettingsPage() {
           {activeTab === "statuses" && canManageStatuses && (
             <StatusAndServiceSettings />
           )}
-
-          {activeTab === "backup" && user?.is_admin && (
-            <BackupSettings
-              backupConfig={backupConfig}
-              updateBackupConfig={updateBackupConfig}
-              isServerBackingUp={isServerBackingUp}
-              handleServerBackupNow={handleServerBackupNow}
-              isBackingUp={isBackingUp}
-              handleBackup={handleBackup}
-              isRestoring={isRestoring}
-              handleRestore={handleRestore}
-              backups={backups}
-              isLoadingBackups={isLoadingBackups}
-              handleDownloadBackupFile={handleDownloadBackupFile}
-              handleDeleteBackupFile={handleDeleteBackupFile}
-              handleToggleLockBackup={handleToggleLockBackup}
-            />
-          )}
         </div>
 
         {/* Mobile Bottom Navigation Bar - Standard Fixed */}
@@ -807,14 +607,6 @@ export default function SettingsPage() {
               icon={Bell}
               active={activeTab === "notifications"}
               onClick={() => handleTabChange("notifications")}
-            />
-          )}
-          {user?.is_admin && (
-            <MobileBottomNavLink
-              label="גיבוי"
-              icon={Database}
-              active={activeTab === "backup"}
-              onClick={() => handleTabChange("backup")}
             />
           )}
         </div>
