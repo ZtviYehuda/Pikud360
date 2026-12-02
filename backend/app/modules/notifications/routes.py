@@ -1,9 +1,16 @@
 from flask import Blueprint, request, jsonify
 from flask_jwt_extended import jwt_required, get_jwt_identity, get_jwt
 import logging
+import threading
 from datetime import datetime, timezone
 
 from app.database.connection import get_db_connection
+from app.core.webpush_service import (
+    delete_push_subscription,
+    get_or_create_vapid_keys,
+    save_push_subscription,
+    send_push_to_user,
+)
 from app.modules.notifications.repositories import NotificationRepository
 from app.modules.notifications.services import NotificationService
 from app.modules.notifications.schemas import NotificationResponse
@@ -172,6 +179,23 @@ def send_chat_notification():
                         })
                 conn.commit()
 
+        # Dispatch real Web Push in background for recipients with installed PWA/push permissions
+        def _dispatch_push():
+            for rec_id in recipient_ids:
+                try:
+                    aliases = list(_get_aliases(str(rec_id)))
+                    send_push_to_user(
+                        aliases,
+                        title=title,
+                        body=description.strip(),
+                        url="/messaging?tab=messages",
+                        tag=f"chat-{effective_sender_id}",
+                    )
+                except Exception as push_err:
+                    logger.warning(f"Background push failed for {rec_id}: {push_err}")
+
+        threading.Thread(target=_dispatch_push, daemon=True).start()
+
         return jsonify({"success": True, "data": created_records, "message": "ההודעה נשלחה בהצלחה"}), 200
     except Exception as e:
         logger.error(f"Error sending chat message: {e}", exc_info=True)
@@ -305,3 +329,54 @@ def delete_chat_conversation(recipient_id):
     except Exception as e:
         logger.error(f"Error deleting conversation with {recipient_id}: {e}", exc_info=True)
         return jsonify({"error": str(e)}), 500
+
+
+@notifications_bp.route("/notifications/push/vapid-public-key", methods=["GET"])
+def get_vapid_public_key():
+    """Returns the server's public VAPID key for Web Push subscriptions."""
+    try:
+        public_key, _ = get_or_create_vapid_keys()
+        return jsonify({"success": True, "public_key": public_key}), 200
+    except Exception as e:
+        logger.error(f"Error fetching VAPID public key: {e}", exc_info=True)
+        return jsonify({"success": False, "error": "שגיאה בקבלת מפתח התראות"}), 500
+
+
+@notifications_bp.route("/notifications/push/subscribe", methods=["POST"])
+@jwt_required()
+def subscribe_web_push():
+    """Registers or updates a device Web Push subscription for the authenticated user."""
+    user_id = get_jwt_identity()
+    data = request.get_json() or {}
+    subscription = data.get("subscription") or data
+    user_agent = request.headers.get("User-Agent", "")
+    saved = save_push_subscription(str(user_id), subscription, user_agent=user_agent)
+    if not saved:
+        return jsonify({"success": False, "error": "מנוי התראות אינו תקין"}), 400
+    return jsonify({"success": True, "message": "המכשיר נרשם לקבלת התראות בהצלחה"}), 200
+
+
+@notifications_bp.route("/notifications/push/unsubscribe", methods=["POST"])
+@jwt_required()
+def unsubscribe_web_push():
+    """Removes a Web Push subscription endpoint."""
+    data = request.get_json() or {}
+    endpoint = data.get("endpoint") or (data.get("subscription") or {}).get("endpoint")
+    delete_push_subscription(endpoint)
+    return jsonify({"success": True, "message": "רישום ההתראות הוסר"}), 200
+
+
+@notifications_bp.route("/notifications/push/test", methods=["POST"])
+@jwt_required()
+def test_web_push():
+    """Sends a real test Web Push notification to the current user's registered devices."""
+    user_id = get_jwt_identity()
+    aliases = list(_get_aliases(str(user_id)))
+    result = send_push_to_user(
+        aliases,
+        title="בדיקת התראות Nexus ✅",
+        body="מעולה! המכשיר שלך מוגדר ומחובר לקבלת התראות בזמן אמת.",
+        url="/",
+        tag="test-webpush",
+    )
+    return jsonify({"success": True, **result}), 200

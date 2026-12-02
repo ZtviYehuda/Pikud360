@@ -4,6 +4,10 @@ import {
   Users,
   ArrowRightLeft,
   Bell,
+  BellRing,
+  Smartphone,
+  CheckCircle2,
+  Loader2,
   Shield,
   Info,
   Save,
@@ -13,7 +17,16 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
+import { toast } from "sonner";
 import { cn } from "@/lib/utils";
+import {
+  getNotificationPermission,
+  isIOSDevice,
+  isStandaloneMode,
+  requestAndEnableDeviceNotifications,
+  sendTestDeviceNotification,
+  type NotificationPermissionState,
+} from "@/lib/pushNotifications";
 
 interface NotificationSettingsProps {
   user: any;
@@ -42,6 +55,43 @@ export function NotificationSettings({
 
   const hasChanges = localDeadline !== systemSettings.morning_report_deadline;
 
+  const [permState, setPermState] = useState<NotificationPermissionState>(() =>
+    getNotificationPermission(),
+  );
+  const [isTestingPush, setIsTestingPush] = useState(false);
+
+  const handleEnablePush = async () => {
+    setIsTestingPush(true);
+    try {
+      const res = await requestAndEnableDeviceNotifications();
+      setPermState(res.permission);
+      if (res.permission === "granted") {
+        await sendTestDeviceNotification();
+        toast.success("ההתראות אושרו! התראת בדיקה נשלחה למכשיר.");
+      } else if (res.permission === "denied") {
+        toast.error("התראות נחסמו בהגדרות הדפדפן. יש לאשרן בהגדרות האתר.");
+      } else {
+        toast.info("לא אושרו התראות.");
+      }
+    } finally {
+      setIsTestingPush(false);
+    }
+  };
+
+  const handleSendTestPush = async () => {
+    setIsTestingPush(true);
+    try {
+      const res = await sendTestDeviceNotification();
+      if (res.displayedLocally || res.pushSent > 0) {
+        toast.success("התראת בדיקה נשלחה למכשיר שלך!");
+      } else {
+        toast.error("לא ניתן להציג התראה במכשיר. בדוק הרשאות בדפדפן.");
+      }
+    } finally {
+      setIsTestingPush(false);
+    }
+  };
+
   // Calculate active notifications
   const activeCount = [
     formData.notif_sick_leave,
@@ -54,6 +104,87 @@ export function NotificationSettings({
       <div className="grid grid-cols-12 gap-5 lg:gap-6">
         {/* RIGHT SIDE - Main Notifications */}
         <div className="col-span-12 lg:col-span-8 space-y-5">
+          {/* Device / Mobile Push Notifications Card */}
+          <SectionCard
+            icon={Smartphone}
+            title="התראות למכשיר הנייד ולדפדפן (Push)"
+            badge={
+              permState === "granted" ? (
+                <span className="inline-flex items-center gap-1 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 px-2.5 py-0.5 rounded-full text-[10px] font-black">
+                  <CheckCircle2 className="w-3 h-3" />
+                  פעיל ומאושר
+                </span>
+              ) : permState === "denied" ? (
+                <span className="inline-flex items-center gap-1 bg-destructive/10 text-destructive border border-destructive/20 px-2.5 py-0.5 rounded-full text-[10px] font-black">
+                  חסום בהגדרות
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 px-2.5 py-0.5 rounded-full text-[10px] font-black">
+                  ממתין לאישור
+                </span>
+              )
+            }
+          >
+            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 p-3 sm:p-4 rounded-xl border border-border/50 bg-background/60">
+              <div className="flex items-start gap-3 text-right">
+                <div className="p-2.5 rounded-xl bg-primary/10 text-primary shrink-0">
+                  <BellRing className="w-5 h-5" />
+                </div>
+                <div className="space-y-1">
+                  <h4 className="font-black text-xs sm:text-sm text-foreground">
+                    קבלת התראות קופצות במכשיר
+                  </h4>
+                  <p className="text-[11px] sm:text-xs text-muted-foreground font-medium leading-relaxed max-w-md">
+                    {permState === "unsupported"
+                      ? isIOSDevice() && !isStandaloneMode()
+                        ? "במכשירי iPhone יש להוסיף קודם את האפליקציה למסך הבית (כפתור שיתוף ← הוסף למסך הבית) ולפתוח אותה משם כדי לאשר התראות."
+                        : "הדפדפן הנוכחי אינו תומך בהתראות Push. נסה בדפדפן Chrome / Safari מותקן."
+                      : permState === "denied"
+                        ? "הרשאת ההתראות נחסמה במכשיר. יש לאפשר התראות דרך הגדרות הדפדפן/האתר ורענון הדף."
+                        : permState === "granted"
+                          ? "ההתראות מאושרות ויוקפצו ישירות לנייד ולדפדפן בכל עדכון חשוב."
+                          : "אשר קבלת התראות כדי שהמערכת תקפיץ לך הודעות דחופות ישירות למסך הפלאפון."}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 w-full sm:w-auto justify-end shrink-0">
+                {permState === "granted" ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={handleSendTestPush}
+                    disabled={isTestingPush}
+                    className="h-9 px-4 rounded-xl font-black text-xs gap-1.5 cursor-pointer"
+                  >
+                    {isTestingPush ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <BellRing className="w-3.5 h-3.5 text-primary" />
+                    )}
+                    בדוק התראה במכשיר
+                  </Button>
+                ) : permState === "default" ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={handleEnablePush}
+                    disabled={isTestingPush}
+                    className="h-9 px-4 rounded-xl font-black text-xs gap-1.5 cursor-pointer"
+                  >
+                    {isTestingPush ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                    )}
+                    אשר והפעל התראות
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+          </SectionCard>
+
           <SectionCard
             icon={Bell}
             title="התראות אישיות"
@@ -178,16 +309,6 @@ export function NotificationSettings({
                 title="הודעות חירום"
                 desc="עדכוני אבטחה וחירום יישלחו למנהל המערכת."
               />
-
-              <div className="pt-4 border-t border-primary/5 text-center">
-                <div className="inline-flex p-2 bg-primary/5 rounded-xl mb-2">
-                  <Info className="w-4 h-4 text-primary" />
-                </div>
-                <p className="text-[10px] sm:text-[11px] font-bold text-muted-foreground leading-relaxed">
-                  אנחנו עובדים על הוספת התראות SMS וואטסאפ בגרסה הבאה של המערכת.
-                  הישארו מעודכנים!
-                </p>
-              </div>
             </div>
           </SectionCard>
         </div>

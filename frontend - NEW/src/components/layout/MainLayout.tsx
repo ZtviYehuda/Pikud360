@@ -72,9 +72,17 @@ import { GroupMessageModal } from "@/components/chat/GroupMessageModal";
 import { useTheme } from "@/context/ThemeContext";
 import apiClient from "@/config/api.client";
 import { PwaInstallPrompt } from "./PwaInstallPrompt";
+import {
+  getNotificationPermission,
+  showDeviceNotification,
+  syncPushSubscription,
+} from "@/lib/pushNotifications";
 import { SupportUserDrawer } from "@/features/support-workspace/components/SupportUserDrawer";
 import { supportApi } from "@/features/support-workspace/api";
-import type { SupportDashboardStats, SupportUserListItem } from "@/features/support-workspace/types";
+import type {
+  SupportDashboardStats,
+  SupportUserListItem,
+} from "@/features/support-workspace/types";
 
 function getAlertConfig(alert: {
   id: string;
@@ -89,7 +97,9 @@ function getAlertConfig(alert: {
   const isMorningReport =
     alert.id.includes("missing-reports") || text.includes("דיווח בוקר");
   const isArchive =
-    alert.id.includes("restore") || alert.id.includes("archive") || text.includes("ארכיון");
+    alert.id.includes("restore") ||
+    alert.id.includes("archive") ||
+    text.includes("ארכיון");
 
   if (isArchive) {
     return {
@@ -211,36 +221,83 @@ export default function MainLayout() {
     description: "",
   });
 
-  // Effect to track shown alerts to prevent duplicate toasts
+  // Effect to track shown alerts to prevent duplicate toasts & native phone notifications
   const shownAlertsRef = React.useRef<Set<string>>(new Set());
 
+  // Load previously notified alert IDs for this session so refreshes don't replay old alerts
   React.useEffect(() => {
+    try {
+      const saved = sessionStorage.getItem(
+        `shown_push_alerts_${user?.id || "anon"}`,
+      );
+      if (saved) {
+        JSON.parse(saved).forEach((id: string) => shownAlertsRef.current.add(id));
+      }
+    } catch {
+      // ignore storage errors
+    }
+
+    if (user && getNotificationPermission() === "granted") {
+      syncPushSubscription().catch(() => {});
+    }
+  }, [user]);
+
+  React.useEffect(() => {
+    let addedNew = false;
+    const hasDevicePermission = getNotificationPermission() === "granted";
+
     alerts.forEach((alert) => {
-      if (
-        alert.id.startsWith("msg-") &&
-        !shownAlertsRef.current.has(alert.id)
-      ) {
+      if (!shownAlertsRef.current.has(alert.id)) {
         shownAlertsRef.current.add(alert.id);
-        toast(alert.title, {
-          description: alert.description,
-          duration: 5000,
-          action: {
-            label: "פתח צ'אט",
-            onClick: () => {
-              markAsRead(alert.id);
-              const targetContactId = alert.data?.sender_id || (alert.data?.is_support ? "691b0694-1c0f-49de-9213-1f4ed4ea2936" : 0);
-              navigate(`/messaging?tab=messages&contact_id=${targetContactId}`);
-              openChat({
-                id: targetContactId,
-                name: alert.data?.is_support ? "צוות תמיכה" : (alert.data?.sender || alert.title.replace("הודעה מאת ", "")),
-                role: alert.data?.is_support ? "ניהול מערכת" : "מפקד",
-                is_admin: Boolean(alert.data?.is_support),
-              });
+        addedNew = true;
+
+        // Pop native phone/desktop OS notification via Service Worker when permitted
+        if (hasDevicePermission) {
+          showDeviceNotification(alert.title, alert.description, {
+            tag: alert.id,
+            url: alert.link || "/",
+          }).catch(() => {});
+        }
+
+        if (alert.id.startsWith("msg-")) {
+          toast(alert.title, {
+            description: alert.description,
+            duration: 5000,
+            action: {
+              label: "פתח צ'אט",
+              onClick: () => {
+                markAsRead(alert.id);
+                const targetContactId =
+                  alert.data?.sender_id ||
+                  (alert.data?.is_support
+                    ? "691b0694-1c0f-49de-9213-1f4ed4ea2936"
+                    : 0);
+                navigate(`/messaging?tab=messages&contact_id=${targetContactId}`);
+                openChat({
+                  id: targetContactId,
+                  name: alert.data?.is_support
+                    ? "צוות תמיכה"
+                    : alert.data?.sender || alert.title.replace("הודעה מאת ", ""),
+                  role: alert.data?.is_support ? "ניהול מערכת" : "מפקד",
+                  is_admin: Boolean(alert.data?.is_support),
+                });
+              },
             },
-          },
-        });
+          });
+        }
       }
     });
+
+    if (addedNew) {
+      try {
+        sessionStorage.setItem(
+          `shown_push_alerts_${user?.id || "anon"}`,
+          JSON.stringify(Array.from(shownAlertsRef.current).slice(-100)),
+        );
+      } catch {
+        // ignore storage errors
+      }
+    }
   }, [alerts, user, navigate, openChat, markAsRead]);
 
   // Handle window resize - keep closed by default unless user interacts
@@ -256,8 +313,11 @@ export default function MainLayout() {
   const isSupportWorkspace = location.pathname.startsWith("/support-workspace");
 
   // Support Workspace State & Diagnostics
-  const [supportStats, setSupportStats] = React.useState<SupportDashboardStats | null>(null);
-  const [selectedUserId, setSelectedUserId] = React.useState<number | string | null>(null);
+  const [supportStats, setSupportStats] =
+    React.useState<SupportDashboardStats | null>(null);
+  const [selectedUserId, setSelectedUserId] = React.useState<
+    number | string | null
+  >(null);
 
   // Poll health stats for Support Workspace
   React.useEffect(() => {
@@ -296,12 +356,33 @@ export default function MainLayout() {
   ];
 
   const supportNavItems = [
-    { name: "תמונת מצב", path: "/support-workspace", icon: LayoutDashboard, exact: true },
-    { name: "פניות ובקשות שחזור", path: "/support-workspace/tickets", icon: LifeBuoy },
+    {
+      name: "תמונת מצב",
+      path: "/support-workspace",
+      icon: LayoutDashboard,
+      exact: true,
+    },
+    {
+      name: "פניות ובקשות שחזור",
+      path: "/support-workspace/tickets",
+      icon: LifeBuoy,
+    },
     { name: "משתמשים והרשאות", path: "/support-workspace/users", icon: Users },
-    { name: "הודעות מערכת", path: "/support-workspace/announcements", icon: Megaphone },
-    { name: "עדכוני גרסה", path: "/support-workspace/updates", icon: GitBranch },
-    { name: "יומן פעילות", path: "/support-workspace/activity", icon: Activity },
+    {
+      name: "הודעות מערכת",
+      path: "/support-workspace/announcements",
+      icon: Megaphone,
+    },
+    {
+      name: "עדכוני גרסה",
+      path: "/support-workspace/updates",
+      icon: GitBranch,
+    },
+    {
+      name: "יומן פעילות",
+      path: "/support-workspace/activity",
+      icon: Activity,
+    },
   ];
 
   const navItems = isSupportWorkspace ? supportNavItems : commanderNavItems;
@@ -323,7 +404,8 @@ export default function MainLayout() {
       if (path === "/support-workspace") return "תמונת מצב תפעולית";
       if (path === "/support-workspace/tickets") return "פניות ובקשות שחזור";
       if (path === "/support-workspace/users") return "משתמשים והרשאות";
-      if (path === "/support-workspace/announcements") return "הודעות מערכת ותפעול";
+      if (path === "/support-workspace/announcements")
+        return "הודעות מערכת ותפעול";
       if (path === "/support-workspace/updates") return "עדכוני גרסה ושחזורים";
       if (path === "/support-workspace/activity") return "יומן פעילות אדמין";
       if (path === "/support-workspace/health") return "בריאות ובקרת מערכת";
@@ -332,7 +414,8 @@ export default function MainLayout() {
 
     if (path === "/employees/new") return "הוספת שוטר";
     if (path.startsWith("/employees/edit/")) return "עריכת שוטר";
-    if (path.startsWith("/employees/") && path !== "/employees") return "כרטיס שוטר";
+    if (path.startsWith("/employees/") && path !== "/employees")
+      return "כרטיס שוטר";
     if (path === "/employees") return "ניהול שוטרים";
     if (path === "/feedback") return "משוב ורעיונות";
     if (path === "/privacy") return "מדיניות פרטיות";
@@ -344,7 +427,8 @@ export default function MainLayout() {
       navItems.find((item) =>
         item.exact
           ? path === item.path
-          : item.path === path || (item.path !== "/" && path.startsWith(item.path))
+          : item.path === path ||
+            (item.path !== "/" && path.startsWith(item.path)),
       )?.name ?? "לוח בקרה"
     );
   };
@@ -356,7 +440,7 @@ export default function MainLayout() {
     user &&
     !user.is_admin &&
     user.username !== "admin" &&
-    ((user as any)?.is_impersonated || localStorage.getItem("admin_token"))
+    ((user as any)?.is_impersonated || localStorage.getItem("admin_token")),
   );
 
   const handleReturnToAdmin = async () => {
@@ -399,7 +483,7 @@ export default function MainLayout() {
         <div
           className={cn(
             "h-20 flex-none flex items-center border-b border-border/40 transition-all duration-200",
-            isSidebarOpen ? "px-4 justify-between" : "px-0 justify-center"
+            isSidebarOpen ? "px-4 justify-between" : "px-0 justify-center",
           )}
         >
           {/* Brand Logo & Title Group */}
@@ -419,7 +503,7 @@ export default function MainLayout() {
             {isSidebarOpen && (
               <div className="flex items-center text-right transition-all">
                 <span className="font-black text-lg tracking-tight text-foreground font-sans">
-                  The Office
+                  Nexus
                 </span>
               </div>
             )}
@@ -495,46 +579,6 @@ export default function MainLayout() {
             isSidebarOpen ? "" : "items-center",
           )}
         >
-          {/* Admin Workspace Mode Switcher Button in Sidebar */}
-          {user?.is_admin && (
-            <div className="w-full pb-1">
-              {isSupportWorkspace ? (
-                <button
-                  type="button"
-                  onClick={switchToCommanderMode}
-                  className={cn(
-                    "w-full rounded-xl bg-primary/10 hover:bg-primary/20 border border-primary/30 text-primary font-bold text-xs flex items-center justify-between gap-2 p-2.5 transition-all active:scale-95 cursor-pointer shadow-2xs",
-                    isSidebarOpen ? "h-9 px-3 justify-between" : "h-9 px-0 justify-center"
-                  )}
-                  title="מעבר לתצוגת מפקד (מבט על)"
-                >
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <Eye className="w-4 h-4 shrink-0 text-primary" />
-                    {isSidebarOpen && <span className="truncate">תצוגת מפקד (מבט על)</span>}
-                  </div>
-                  {isSidebarOpen && <ArrowLeft className="w-3.5 h-3.5 shrink-0 opacity-75" />}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={switchToSupportMode}
-                  className={cn(
-                    "w-full rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-amber-700 dark:text-amber-300 font-bold text-xs flex items-center justify-between gap-2 p-2.5 transition-all active:scale-95 cursor-pointer shadow-2xs",
-                    isSidebarOpen ? "h-9 px-3 justify-between" : "h-9 px-0 justify-center"
-                  )}
-                  title="מעבר למרכז תמיכה וניהול"
-                >
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <LifeBuoy className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
-                    {isSidebarOpen && <span className="truncate">מרכז תמיכה וניהול</span>}
-                  </div>
-                  {isSidebarOpen && <ArrowLeft className="w-3.5 h-3.5 shrink-0 opacity-75" />}
-                </button>
-              )}
-            </div>
-          )}
-
-
           {/* Impersonation Return Button in Sidebar */}
           {isImpersonating && (
             <div className="w-full pb-1">
@@ -542,7 +586,7 @@ export default function MainLayout() {
                 onClick={handleReturnToAdmin}
                 className={cn(
                   "w-full rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-all active:scale-95",
-                  isSidebarOpen ? "h-9 px-3" : "h-9 px-0"
+                  isSidebarOpen ? "h-9 px-3" : "h-9 px-0",
                 )}
                 title="חזור לחשבון מנהל (אדמין)"
               >
@@ -553,8 +597,8 @@ export default function MainLayout() {
           )}
 
           {/* Feedback & Suggestions Button in Sidebar (Hidden in Support Workspace) */}
-          {!isSupportWorkspace && (
-            isSidebarOpen ? (
+          {!isSupportWorkspace &&
+            (isSidebarOpen ? (
               <button
                 type="button"
                 onClick={() => {
@@ -564,8 +608,12 @@ export default function MainLayout() {
                 className="w-full h-9 px-3 rounded-xl bg-primary/5 hover:bg-primary/10 border border-primary/20 text-primary text-xs font-bold flex items-center gap-2 transition-all cursor-pointer select-none active:scale-[0.98]"
               >
                 <MessageSquarePlus className="w-4 h-4 shrink-0" />
-                <span className="truncate flex-1 text-right">משוב ודיווח באג</span>
-                <span className="text-[10px] font-black bg-primary/15 px-1.5 py-0.5 rounded-md">v1.1.3</span>
+                <span className="truncate flex-1 text-right">
+                  משוב ודיווח באג
+                </span>
+                <span className="text-[10px] font-black bg-primary/15 px-1.5 py-0.5 rounded-md">
+                  v1.1.3
+                </span>
               </button>
             ) : (
               <button
@@ -576,8 +624,7 @@ export default function MainLayout() {
               >
                 <MessageSquarePlus className="w-4 h-4" />
               </button>
-            )
-          )}
+            ))}
 
           {/* User Profile Area */}
           {isSidebarOpen ? (
@@ -744,19 +791,28 @@ export default function MainLayout() {
             {isSupportWorkspace && (
               <div className="hidden md:flex items-center gap-2 px-3 py-1.5 rounded-full border border-border/60 bg-muted/30 text-xs">
                 <span className="relative flex h-2 w-2">
-                  <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${
-                    (supportStats?.system_status || "healthy") === "healthy" && (supportStats?.open_incidents_count || 0) === 0
-                      ? "bg-emerald-400"
-                      : "bg-rose-400"
-                  }`} />
-                  <span className={`relative inline-flex rounded-full h-2 w-2 ${
-                    (supportStats?.system_status || "healthy") === "healthy" && (supportStats?.open_incidents_count || 0) === 0
-                      ? "bg-emerald-500"
-                      : "bg-rose-500"
-                  }`} />
+                  <span
+                    className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${
+                      (supportStats?.system_status || "healthy") ===
+                        "healthy" &&
+                      (supportStats?.open_incidents_count || 0) === 0
+                        ? "bg-emerald-400"
+                        : "bg-rose-400"
+                    }`}
+                  />
+                  <span
+                    className={`relative inline-flex rounded-full h-2 w-2 ${
+                      (supportStats?.system_status || "healthy") ===
+                        "healthy" &&
+                      (supportStats?.open_incidents_count || 0) === 0
+                        ? "bg-emerald-500"
+                        : "bg-rose-500"
+                    }`}
+                  />
                 </span>
                 <span className="text-xs font-semibold text-muted-foreground">
-                  {(supportStats?.system_status || "healthy") === "healthy" && (supportStats?.open_incidents_count || 0) === 0
+                  {(supportStats?.system_status || "healthy") === "healthy" &&
+                  (supportStats?.open_incidents_count || 0) === 0
                     ? "כל המערכות תקינות"
                     : `${supportStats?.open_incidents_count || 0} תקלות פעילות`}
                 </span>
@@ -764,31 +820,29 @@ export default function MainLayout() {
             )}
 
             <div className="flex items-center gap-1 sm:gap-2">
-
-                {/* Mode Switcher Pill Button for Admin (Desktop only) */}
-                {user?.is_admin && (
-                  isSupportWorkspace ? (
-                    <button
-                      type="button"
-                      onClick={switchToCommanderMode}
-                      className="hidden md:flex items-center gap-1.5 px-3.5 h-9 sm:h-9.5 rounded-xl border border-primary/30 bg-primary/10 text-primary hover:bg-primary/20 text-xs sm:text-sm font-semibold transition-all cursor-pointer shadow-2xs active:scale-95"
-                      title="חזור לתצוגת מפקד"
-                    >
-                      <Eye className="w-4 h-4" />
-                      <span>תצוגת מפקד (מבט על)</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={switchToSupportMode}
-                      className="hidden md:flex items-center gap-1.5 px-3.5 h-9 sm:h-9.5 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/15 hover:border-amber-500/40 text-xs sm:text-sm font-semibold transition-all cursor-pointer shadow-2xs active:scale-95"
-                      title="מעבר למרכז תמיכה וניהול"
-                    >
-                      <LifeBuoy className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
-                      <span>מרכז תמיכה וניהול</span>
-                    </button>
-                  )
-                )}
+              {/* Mode Switcher Pill Button for Admin (Desktop only) */}
+              {user?.is_admin &&
+                (isSupportWorkspace ? (
+                  <button
+                    type="button"
+                    onClick={switchToCommanderMode}
+                    className="hidden md:flex items-center gap-1.5 px-3.5 h-9 sm:h-9.5 rounded-xl border border-primary/30 bg-primary/10 text-primary hover:bg-primary/20 text-xs sm:text-sm font-semibold transition-all cursor-pointer shadow-2xs active:scale-95"
+                    title="חזור לתצוגת מפקד"
+                  >
+                    <Eye className="w-4 h-4" />
+                    <span>תצוגת מפקד (מבט על)</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={switchToSupportMode}
+                    className="hidden md:flex items-center gap-1.5 px-3.5 h-9 sm:h-9.5 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/15 hover:border-amber-500/40 text-xs sm:text-sm font-semibold transition-all cursor-pointer shadow-2xs active:scale-95"
+                    title="מעבר למרכז תמיכה וניהול"
+                  >
+                    <LifeBuoy className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                    <span>מרכז תמיכה וניהול</span>
+                  </button>
+                ))}
               {/* Unified Messages & Notifications Popover */}
               {!isSupportWorkspace && (
                 <Popover>
@@ -800,142 +854,247 @@ export default function MainLayout() {
                     >
                       <MessageSquare className="w-4.5 h-4.5" />
                       {unreadCount > 0 && (
-                        <span
-                          className="absolute -top-1 -right-1 flex h-4 min-w-4 px-1 items-center justify-center rounded-full text-[9px] font-bold text-primary-foreground ring-2 ring-card animate-in zoom-in-50 bg-primary"
-                        >
+                        <span className="absolute -top-1 -right-1 flex h-4 min-w-4 px-1 items-center justify-center rounded-full text-[9px] font-bold text-primary-foreground ring-2 ring-card animate-in zoom-in-50 bg-primary">
                           {unreadCount}
                         </span>
                       )}
                     </button>
                   </PopoverTrigger>
-                <PopoverContent
-                  className="w-[450px] max-w-[95vw] p-0 overflow-hidden rounded-2xl bg-white dark:bg-slate-900 border border-slate-300/90 dark:border-slate-700/90 shadow-[0_20px_60px_-10px_rgba(15,23,42,0.25),0_0_0_1px_rgba(15,23,42,0.1)] dark:shadow-[0_25px_60px_-15px_rgba(0,0,0,0.85),0_0_0_1px_rgba(255,255,255,0.12)] z-50 animate-in fade-in-0 zoom-in-95"
-                  align="end"
-                >
-                  <div className="p-4 border-b border-slate-200/80 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-900/95 backdrop-blur-md sticky top-0 z-10">
-                    <div className="flex items-center justify-between mb-3">
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-black text-foreground text-right">
-                          {notificationTab === "messages"
-                            ? "מרכז הודעות"
-                            : "מרכז התראות"}
-                        </span>
-                        <span className="px-1.5 py-0.5 rounded-md bg-primary/10 text-primary text-[10px] font-black">
-                          {notificationTab === "active"
-                            ? alerts.length
-                            : notificationTab === "history"
-                              ? history.length
-                              : "צ'אט"}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-3">
-                        <Link
-                          to="/messaging"
-                          className="text-[10px] font-bold text-primary hover:underline flex items-center gap-1"
-                        >
-                          <span>מרכז הודעות מלא</span>
-                          <ArrowLeft className="w-2.5 h-2.5" />
-                        </Link>
-                        {notificationTab === "active" && alerts.length > 0 && (
-                          <button
-                            onClick={markAllAsRead}
-                            className="text-[10px] font-black text-primary hover:underline flex items-center gap-1"
-                          >
-                            <CheckCheck className="w-3 h-3" />
-                            סמן הכל כנקרא
-                          </button>
-                        )}
-                        <button
-                          onClick={
-                            notificationTab === "active"
-                              ? refreshAlerts
+                  <PopoverContent
+                    className="w-[450px] max-w-[95vw] p-0 overflow-hidden rounded-2xl bg-white dark:bg-slate-900 border border-slate-300/90 dark:border-slate-700/90 shadow-[0_20px_60px_-10px_rgba(15,23,42,0.25),0_0_0_1px_rgba(15,23,42,0.1)] dark:shadow-[0_25px_60px_-15px_rgba(0,0,0,0.85),0_0_0_1px_rgba(255,255,255,0.12)] z-50 animate-in fade-in-0 zoom-in-95"
+                    align="end"
+                  >
+                    <div className="p-4 border-b border-slate-200/80 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-900/95 backdrop-blur-md sticky top-0 z-10">
+                      <div className="flex items-center justify-between mb-3">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-black text-foreground text-right">
+                            {notificationTab === "messages"
+                              ? "מרכז הודעות"
+                              : "מרכז התראות"}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded-md bg-primary/10 text-primary text-[10px] font-black">
+                            {notificationTab === "active"
+                              ? alerts.length
                               : notificationTab === "history"
-                                ? fetchHistory
-                                : () => {}
-                          }
-                          className="text-[10px] font-black text-muted-foreground hover:text-primary hover:underline"
+                                ? history.length
+                                : "צ'אט"}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <Link
+                            to="/messaging"
+                            className="text-[10px] font-bold text-primary hover:underline flex items-center gap-1"
+                          >
+                            <span>מרכז הודעות מלא</span>
+                            <ArrowLeft className="w-2.5 h-2.5" />
+                          </Link>
+                          {notificationTab === "active" &&
+                            alerts.length > 0 && (
+                              <button
+                                onClick={markAllAsRead}
+                                className="text-[10px] font-black text-primary hover:underline flex items-center gap-1"
+                              >
+                                <CheckCheck className="w-3 h-3" />
+                                סמן הכל כנקרא
+                              </button>
+                            )}
+                          <button
+                            onClick={
+                              notificationTab === "active"
+                                ? refreshAlerts
+                                : notificationTab === "history"
+                                  ? fetchHistory
+                                  : () => {}
+                            }
+                            className="text-[10px] font-black text-muted-foreground hover:text-primary hover:underline"
+                          >
+                            {notificationTab === "messages" ? "" : "רענן רשימה"}
+                          </button>
+                        </div>
+                      </div>
+                      <div className="flex gap-1 border-b border-slate-200/80 dark:border-slate-800 -mb-px">
+                        <button
+                          onClick={() => setNotificationTab("active")}
+                          className={cn(
+                            "flex-1 px-2 py-2 text-[10px] sm:text-[11px] font-black rounded-t-xl transition-all flex items-center justify-center gap-1.5",
+                            notificationTab === "active"
+                              ? "bg-white dark:bg-slate-800 text-primary border-b-2 border-primary shadow-xs"
+                              : "text-muted-foreground hover:text-foreground hover:bg-slate-200/60 dark:hover:bg-slate-800/60",
+                          )}
                         >
-                          {notificationTab === "messages" ? "" : "רענן רשימה"}
+                          <Activity className="w-3.5 h-3.5" />
+                          פעילות ({alerts.length})
+                        </button>
+                        <button
+                          onClick={() => setNotificationTab("messages")}
+                          className={cn(
+                            "flex-1 px-2 py-2 text-[10px] sm:text-[11px] font-black rounded-t-xl transition-all flex items-center justify-center gap-1.5",
+                            notificationTab === "messages"
+                              ? "bg-white dark:bg-slate-800 text-primary border-b-2 border-primary shadow-xs"
+                              : "text-muted-foreground hover:text-foreground hover:bg-slate-200/60 dark:hover:bg-slate-800/60",
+                          )}
+                        >
+                          <MessageSquare className="w-3.5 h-3.5" />
+                          הודעות{" "}
+                          {unreadMessagesCount > 0 &&
+                            `(${unreadMessagesCount})`}
+                        </button>
+                        <button
+                          onClick={() => {
+                            setNotificationTab("history");
+                            fetchHistory();
+                          }}
+                          className={cn(
+                            "flex-1 px-2 py-2 text-[10px] sm:text-[11px] font-black rounded-t-xl transition-all flex items-center justify-center gap-1.5",
+                            notificationTab === "history"
+                              ? "bg-white dark:bg-slate-800 text-primary border-b-2 border-primary shadow-xs"
+                              : "text-muted-foreground hover:text-foreground hover:bg-slate-200/60 dark:hover:bg-slate-800/60",
+                          )}
+                        >
+                          <History className="w-3.5 h-3.5" />
+                          היסטוריה ({history.length})
                         </button>
                       </div>
                     </div>
-                    <div className="flex gap-1 border-b border-slate-200/80 dark:border-slate-800 -mb-px">
-                      <button
-                        onClick={() => setNotificationTab("active")}
-                        className={cn(
-                          "flex-1 px-2 py-2 text-[10px] sm:text-[11px] font-black rounded-t-xl transition-all flex items-center justify-center gap-1.5",
-                          notificationTab === "active"
-                            ? "bg-white dark:bg-slate-800 text-primary border-b-2 border-primary shadow-xs"
-                            : "text-muted-foreground hover:text-foreground hover:bg-slate-200/60 dark:hover:bg-slate-800/60",
-                        )}
-                      >
-                        <Activity className="w-3.5 h-3.5" />
-                        פעילות ({alerts.length})
-                      </button>
-                      <button
-                        onClick={() => setNotificationTab("messages")}
-                        className={cn(
-                          "flex-1 px-2 py-2 text-[10px] sm:text-[11px] font-black rounded-t-xl transition-all flex items-center justify-center gap-1.5",
-                          notificationTab === "messages"
-                            ? "bg-white dark:bg-slate-800 text-primary border-b-2 border-primary shadow-xs"
-                            : "text-muted-foreground hover:text-foreground hover:bg-slate-200/60 dark:hover:bg-slate-800/60",
-                        )}
-                      >
-                        <MessageSquare className="w-3.5 h-3.5" />
-                        הודעות{" "}
-                        {unreadMessagesCount > 0 && `(${unreadMessagesCount})`}
-                      </button>
-                      <button
-                        onClick={() => {
-                          setNotificationTab("history");
-                          fetchHistory();
-                        }}
-                        className={cn(
-                          "flex-1 px-2 py-2 text-[10px] sm:text-[11px] font-black rounded-t-xl transition-all flex items-center justify-center gap-1.5",
-                          notificationTab === "history"
-                            ? "bg-white dark:bg-slate-800 text-primary border-b-2 border-primary shadow-xs"
-                            : "text-muted-foreground hover:text-foreground hover:bg-slate-200/60 dark:hover:bg-slate-800/60",
-                        )}
-                      >
-                        <History className="w-3.5 h-3.5" />
-                        היסטוריה ({history.length})
-                      </button>
-                    </div>
-                  </div>
-                  <div className="max-h-[60vh] sm:max-h-[400px] overflow-y-auto custom-scrollbar bg-muted/50">
-                    {notificationTab === "messages" ? (
-                      (() => {
-                        const msgAlerts = alerts.filter((a) => a.id.startsWith("msg-"));
-                        if (msgAlerts.length === 0) {
+                    <div className="max-h-[60vh] sm:max-h-[400px] overflow-y-auto custom-scrollbar bg-muted/50">
+                      {notificationTab === "messages" ? (
+                        (() => {
+                          const msgAlerts = alerts.filter((a) =>
+                            a.id.startsWith("msg-"),
+                          );
+                          if (msgAlerts.length === 0) {
+                            return (
+                              <div className="p-8 flex flex-col items-center justify-center gap-4 text-center">
+                                <div className="w-16 h-16 rounded-full bg-primary/10 flex items-center justify-center text-primary">
+                                  <MessageSquare className="w-8 h-8" />
+                                </div>
+                                <div>
+                                  <p className="text-sm font-black text-foreground mb-1">
+                                    צ'אט והודעות מערכת
+                                  </p>
+                                  <p className="text-[10px] font-medium text-muted-foreground max-w-[200px]">
+                                    נהל שיחות עם מפקדים וקבל הודעות עדכון בזמן
+                                    אמת
+                                  </p>
+                                </div>
+                                <Button
+                                  onClick={() => {
+                                    toggleChat();
+                                  }}
+                                  className="rounded-xl font-black text-xs gap-2 px-6"
+                                >
+                                  פתח את מרכז ההודעות
+                                  <ArrowLeft className="w-3 h-3" />
+                                </Button>
+                              </div>
+                            );
+                          }
                           return (
-                            <div className="p-8 flex flex-col items-center justify-center gap-4 text-center">
-                              <div className="w-16 h-16 rounded-full bg-primary/10 flex items-center justify-center text-primary">
-                                <MessageSquare className="w-8 h-8" />
-                              </div>
-                              <div>
-                                <p className="text-sm font-black text-foreground mb-1">
-                                  צ'אט והודעות מערכת
-                                </p>
-                                <p className="text-[10px] font-medium text-muted-foreground max-w-[200px]">
-                                  נהל שיחות עם מפקדים וקבל הודעות עדכון בזמן אמת
-                                </p>
-                              </div>
-                              <Button
-                                onClick={() => { toggleChat(); }}
-                                className="rounded-xl font-black text-xs gap-2 px-6"
-                              >
-                                פתח את מרכז ההודעות
-                                <ArrowLeft className="w-3 h-3" />
-                              </Button>
+                            <div className="flex flex-col">
+                              {msgAlerts.map((alert) => {
+                                const isRead = readIds.includes(alert.id);
+                                const config = getAlertConfig(alert);
+                                const Icon = config.icon;
+                                return (
+                                  <div
+                                    key={alert.id}
+                                    className={cn(
+                                      "p-3 sm:p-4 flex flex-row-reverse gap-3 sm:gap-4 hover:bg-card transition-all border-b border-border last:border-0 group relative cursor-pointer",
+                                      isRead && "opacity-60 grayscale-[0.3]",
+                                    )}
+                                    dir="rtl"
+                                    onClick={() => {
+                                      if (!isRead) toggleRead(alert.id);
+                                      if (alert.link) navigate(alert.link);
+                                    }}
+                                  >
+                                    <div
+                                      className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center shrink-0 transition-transform group-hover:scale-105"
+                                      style={{
+                                        backgroundColor: config.bg,
+                                        color: config.color,
+                                      }}
+                                    >
+                                      <Icon className="w-5 h-5" />
+                                    </div>
+                                    <div className="flex-1 min-w-0 text-right">
+                                      <div className="flex items-center justify-start gap-2">
+                                        {!isRead && (
+                                          <div className="w-1.5 h-1.5 rounded-full bg-primary shrink-0" />
+                                        )}
+                                        <p
+                                          className={cn(
+                                            "text-xs font-black transition-colors",
+                                            isRead
+                                              ? "text-muted-foreground"
+                                              : "text-foreground group-hover:text-primary",
+                                          )}
+                                        >
+                                          {alert.title}
+                                        </p>
+                                      </div>
+                                      <p
+                                        className={cn(
+                                          "text-[11px] font-bold leading-tight mt-1",
+                                          isRead
+                                            ? "text-muted-foreground/60"
+                                            : "text-muted-foreground",
+                                        )}
+                                      >
+                                        {alert.description}
+                                      </p>
+                                    </div>
+                                    <button
+                                      onClick={(e) => {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        toggleRead(alert.id);
+                                      }}
+                                      className="w-8 h-8 rounded-lg flex items-center justify-center transition-all text-muted-foreground hover:text-primary hover:bg-primary/10 opacity-0 group-hover:opacity-100 shrink-0"
+                                      title={
+                                        isRead ? "סמן כלא נקרא" : "סמן כנקרא"
+                                      }
+                                    >
+                                      <CheckCheck className="w-4 h-4" />
+                                    </button>
+                                  </div>
+                                );
+                              })}
                             </div>
                           );
-                        }
-                        return (
+                        })()
+                      ) : notificationTab === "active" ? (
+                        loadingNotifs && alerts.length === 0 ? (
+                          <div className="p-12 flex flex-col items-center justify-center gap-3 opacity-50">
+                            <div className="w-8 h-8 rounded-full border-2 border-primary border-t-transparent animate-spin" />
+                            <span className="text-xs font-bold">
+                              בודק עדכונים...
+                            </span>
+                          </div>
+                        ) : alerts.length === 0 ? (
+                          <div className="p-12 flex flex-col items-center justify-center gap-4 opacity-50">
+                            <div className="w-14 h-14 rounded-full bg-muted flex items-center justify-center text-muted-foreground">
+                              <CheckCircle2 className="w-8 h-8" />
+                            </div>
+                            <div className="text-center">
+                              <p className="text-sm font-black text-foreground">
+                                שיגרה מלאה
+                              </p>
+                              <p className="text-[10px] font-bold text-muted-foreground">
+                                אין התראות חדשות המצריכות טיפול
+                              </p>
+                            </div>
+                          </div>
+                        ) : (
                           <div className="flex flex-col">
-                            {msgAlerts.map((alert) => {
+                            {alerts.map((alert) => {
                               const isRead = readIds.includes(alert.id);
                               const config = getAlertConfig(alert);
                               const Icon = config.icon;
+                              const isMorningReport =
+                                alert.title?.includes("דיווח בוקר") ||
+                                alert.description?.includes("דיווח בוקר");
+
                               return (
                                 <div
                                   key={alert.id}
@@ -944,14 +1103,52 @@ export default function MainLayout() {
                                     isRead && "opacity-60 grayscale-[0.3]",
                                   )}
                                   dir="rtl"
-                                  onClick={() => {
-                                    if (!isRead) toggleRead(alert.id);
-                                    if (alert.link) navigate(alert.link);
+                                  onClick={(e) => {
+                                    // Default click handler for the whole row
+                                    if (
+                                      (e.target as HTMLElement).closest(
+                                        "button",
+                                      )
+                                    )
+                                      return; // Ignore button clicks
+
+                                    if (isMorningReport) {
+                                      navigate("/attendance", {
+                                        state: {
+                                          openBulkModal: true,
+                                          alertData: (alert as any).data,
+                                        },
+                                      });
+                                    } else if (
+                                      (alert as any).data?.sick_employees
+                                    ) {
+                                      setSickEmployees(
+                                        (alert as any).data.sick_employees,
+                                      );
+                                      setSickModalOpen(true);
+                                      // Do not mark as read - keep active until resolved
+                                    } else if (
+                                      alert.id?.startsWith("missed-birthdays")
+                                    ) {
+                                      setBdayEmployees(
+                                        (alert as any).data?.missed_birthdays ||
+                                          [],
+                                      );
+                                      setBdayModalOpen(true);
+                                      if (!isRead) toggleRead(alert.id);
+                                    } else {
+                                      navigate(alert.link);
+                                      // Auto-mark as read for navigation alerts
+                                      if (!isRead) toggleRead(alert.id);
+                                    }
                                   }}
                                 >
                                   <div
-                                    className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center shrink-0 transition-transform group-hover:scale-105"
-                                    style={{ backgroundColor: config.bg, color: config.color }}
+                                    className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center shrink-0  transition-transform group-hover:scale-105"
+                                    style={{
+                                      backgroundColor: config.bg,
+                                      color: config.color,
+                                    }}
                                   >
                                     <Icon className="w-5 h-5" />
                                   </div>
@@ -960,340 +1157,233 @@ export default function MainLayout() {
                                       {!isRead && (
                                         <div className="w-1.5 h-1.5 rounded-full bg-primary shrink-0" />
                                       )}
-                                      <p className={cn(
-                                        "text-xs font-black transition-colors",
-                                        isRead ? "text-muted-foreground" : "text-foreground group-hover:text-primary",
-                                      )}>
+                                      <p
+                                        className={cn(
+                                          "text-xs font-black transition-colors",
+                                          isRead
+                                            ? "text-muted-foreground"
+                                            : "text-foreground group-hover:text-primary",
+                                        )}
+                                      >
                                         {alert.title}
                                       </p>
                                     </div>
-                                    <p className={cn(
-                                      "text-[11px] font-bold leading-tight mt-1",
-                                      isRead ? "text-muted-foreground/60" : "text-muted-foreground",
-                                    )}>
+                                    <p
+                                      className={cn(
+                                        "text-[11px] font-bold leading-tight mt-1",
+                                        isRead
+                                          ? "text-muted-foreground/60"
+                                          : "text-muted-foreground",
+                                      )}
+                                    >
                                       {alert.description}
                                     </p>
                                   </div>
+                                  {/* Internal Message Button */}
+                                  {isMorningReport &&
+                                    (alert as any).data?.commander_id &&
+                                    user?.id !==
+                                      (alert as any).data.commander_id && (
+                                      <button
+                                        onClick={(e) => {
+                                          e.preventDefault();
+                                          e.stopPropagation();
+                                          setMsgRecipient({
+                                            id: (alert as any).data
+                                              .commander_id,
+                                            name: (alert as any).data
+                                              .commander_name,
+                                          });
+                                          setMsgDefaults({
+                                            title: "דיווח בוקר טרם הושלם",
+                                            description: `שלום ${(alert as any).data.commander_name}, טרם הושלם דיווח בוקר עבור ${(alert as any).data.missing_count} שוטרים ביחידתך. נא להשלים את הדיווח בהקדם.`,
+                                          });
+                                          setMsgDialogOpen(true);
+                                        }}
+                                        className="w-8 h-8 rounded-lg flex items-center justify-center transition-all text-blue-600 hover:bg-blue-50 opacity-100 lg:opacity-0 lg:group-hover:opacity-100 shrink-0 mr-1"
+                                        title="שלח התראה פנימית"
+                                      >
+                                        <Send className="w-4 h-4" />
+                                      </button>
+                                    )}
+                                  {/* WhatsApp Reminder Button */}
+                                  {isMorningReport &&
+                                    (alert as any).data?.commander_phone &&
+                                    user?.id !==
+                                      (alert as any).data.commander_id && (
+                                      <button
+                                        onClick={(e) => {
+                                          e.preventDefault();
+                                          e.stopPropagation();
+                                          const rawPhone = (alert as any).data
+                                            ?.commander_phone;
+                                          const name = (alert as any).data
+                                            ?.commander_name;
+                                          const count = (alert as any).data
+                                            ?.missing_count;
+                                          const text = `שלום ${name}, טרם הושלם דיווח בוקר עבור ${count} שוטרים ביחידתך. נא להשלים את הדיווח בהקדם.`;
+                                          window.open(
+                                            getWhatsAppUrl(rawPhone, text),
+                                            "_blank",
+                                          );
+                                        }}
+                                        className="w-8 h-8 rounded-lg flex items-center justify-center transition-all text-emerald-600 hover:bg-emerald-50 opacity-100 lg:opacity-0 lg:group-hover:opacity-100 shrink-0 mr-1"
+                                        title="שלח תזכורת בווטסאפ"
+                                      >
+                                        <WhatsAppIcon className="w-4 h-4" />
+                                      </button>
+                                    )}
+                                  <button
+                                    onClick={(e) => {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      if ((alert as any).data?.sick_employees) {
+                                        setSickEmployees(
+                                          (alert as any).data.sick_employees,
+                                        );
+                                        setSickModalOpen(true);
+                                        // Do not mark as read
+                                      } else {
+                                        setSelectedAlert(alert);
+                                        if (!isRead) toggleRead(alert.id);
+                                      }
+                                    }}
+                                    className="w-8 h-8 rounded-lg flex items-center justify-center transition-all text-blue-600 hover:bg-blue-50 opacity-100 lg:opacity-0 lg:group-hover:opacity-100 shrink-0 mr-1"
+                                    title="פתח הודעה"
+                                  >
+                                    {alert.title.includes("הודעה") ? (
+                                      <Mail className="w-4 h-4" />
+                                    ) : (
+                                      <Eye className="w-4 h-4" />
+                                    )}
+                                  </button>
                                   <button
                                     onClick={(e) => {
                                       e.preventDefault();
                                       e.stopPropagation();
                                       toggleRead(alert.id);
                                     }}
-                                    className="w-8 h-8 rounded-lg flex items-center justify-center transition-all text-muted-foreground hover:text-primary hover:bg-primary/10 opacity-0 group-hover:opacity-100 shrink-0"
-                                    title={isRead ? "סמן כלא נקרא" : "סמן כנקרא"}
+                                    className={cn(
+                                      "w-8 h-8 rounded-lg flex items-center justify-center transition-all opacity-100 lg:opacity-0 lg:group-hover:opacity-100 shrink-0",
+                                      isRead
+                                        ? "text-primary bg-primary/10"
+                                        : "text-muted-foreground hover:text-primary hover:bg-muted",
+                                    )}
+                                    title={
+                                      isRead ? "סמן כלא נקרא" : "סמן כנקרא"
+                                    }
                                   >
-                                    <CheckCheck className="w-4 h-4" />
+                                    {isRead ? (
+                                      <CheckCircle2 className="w-4 h-4" />
+                                    ) : (
+                                      <Circle className="w-4 h-4 opacity-30" />
+                                    )}
                                   </button>
                                 </div>
                               );
                             })}
                           </div>
-                        );
-                      })()
-                    ) : notificationTab === "active" ? (
-                      (loadingNotifs && alerts.length === 0) ? (
+                        )
+                      ) : loadingHistory ? (
                         <div className="p-12 flex flex-col items-center justify-center gap-3 opacity-50">
                           <div className="w-8 h-8 rounded-full border-2 border-primary border-t-transparent animate-spin" />
                           <span className="text-xs font-bold">
-                            בודק עדכונים...
+                            טוען היסטוריה...
                           </span>
                         </div>
-                      ) : alerts.length === 0 ? (
+                      ) : history.length === 0 ? (
                         <div className="p-12 flex flex-col items-center justify-center gap-4 opacity-50">
                           <div className="w-14 h-14 rounded-full bg-muted flex items-center justify-center text-muted-foreground">
-                            <CheckCircle2 className="w-8 h-8" />
+                            <History className="w-8 h-8" />
                           </div>
                           <div className="text-center">
                             <p className="text-sm font-black text-foreground">
-                              שיגרה מלאה
+                              אין היסטוריה
                             </p>
                             <p className="text-[10px] font-bold text-muted-foreground">
-                              אין התראות חדשות המצריכות טיפול
+                              לא נמצאו התראות שנקראו
                             </p>
                           </div>
                         </div>
                       ) : (
                         <div className="flex flex-col">
-                          {alerts.map((alert) => {
-                            const isRead = readIds.includes(alert.id);
+                          {history.map((alert) => {
                             const config = getAlertConfig(alert);
                             const Icon = config.icon;
-                            const isMorningReport =
-                              alert.title?.includes("דיווח בוקר") ||
-                              alert.description?.includes("דיווח בוקר");
 
                             return (
                               <div
                                 key={alert.id}
-                                className={cn(
-                                  "p-3 sm:p-4 flex flex-row-reverse gap-3 sm:gap-4 hover:bg-card transition-all border-b border-border last:border-0 group relative cursor-pointer",
-                                  isRead && "opacity-60 grayscale-[0.3]",
-                                )}
-                                dir="rtl"
-                                onClick={(e) => {
-                                  // Default click handler for the whole row
-                                  if (
-                                    (e.target as HTMLElement).closest("button")
-                                  )
-                                    return; // Ignore button clicks
-
-                                  if (isMorningReport) {
-                                    navigate("/attendance", {
-                                      state: {
-                                        openBulkModal: true,
-                                        alertData: (alert as any).data,
-                                      },
-                                    });
-                                  } else if (
-                                    (alert as any).data?.sick_employees
-                                  ) {
-                                    setSickEmployees(
-                                      (alert as any).data.sick_employees,
-                                    );
-                                    setSickModalOpen(true);
-                                    // Do not mark as read - keep active until resolved
-                                  } else if (alert.id?.startsWith("missed-birthdays")) {
-                                    setBdayEmployees((alert as any).data?.missed_birthdays || []);
-                                    setBdayModalOpen(true);
-                                    if (!isRead) toggleRead(alert.id);
-                                  } else {
-                                    navigate(alert.link);
-                                    // Auto-mark as read for navigation alerts
-                                    if (!isRead) toggleRead(alert.id);
-                                  }
-                                }}
+                                className="p-4 flex flex-row-reverse gap-4 bg-muted/30 border-b border-border last:border-0 opacity-70 hover:opacity-100 transition-opacity group"
                               >
                                 <div
-                                  className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center shrink-0  transition-transform group-hover:scale-105"
+                                  className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 grayscale opacity-70"
                                   style={{
                                     backgroundColor: config.bg,
                                     color: config.color,
                                   }}
                                 >
-                                  <Icon className="w-5 h-5" />
+                                  <Icon className="w-4 h-4" />
                                 </div>
-                                <div className="flex-1 min-w-0 text-right">
-                                  <div className="flex items-center justify-start gap-2">
-                                    {!isRead && (
-                                      <div className="w-1.5 h-1.5 rounded-full bg-primary shrink-0" />
-                                    )}
-                                    <p
-                                      className={cn(
-                                        "text-xs font-black transition-colors",
-                                        isRead
-                                          ? "text-muted-foreground"
-                                          : "text-foreground group-hover:text-primary",
-                                      )}
-                                    >
-                                      {alert.title}
-                                    </p>
-                                  </div>
-                                  <p
-                                    className={cn(
-                                      "text-[11px] font-bold leading-tight mt-1",
-                                      isRead
-                                        ? "text-muted-foreground/60"
-                                        : "text-muted-foreground",
-                                    )}
-                                  >
+                                <div className="flex-1 text-right">
+                                  <h4 className="text-xs font-black text-foreground mb-1 leading-tight">
+                                    {alert.title}
+                                  </h4>
+                                  <p className="text-[10px] font-medium text-muted-foreground leading-relaxed">
                                     {alert.description}
                                   </p>
+                                  {alert.read_at && (
+                                    <p className="text-[9px] font-bold text-muted-foreground mt-2 flex items-center gap-1 justify-end">
+                                      <Clock className="w-3 h-3" />
+                                      נקרא:{" "}
+                                      {new Date(
+                                        alert.read_at.endsWith("Z")
+                                          ? alert.read_at
+                                          : alert.read_at + "Z",
+                                      ).toLocaleString("he-IL", {
+                                        day: "2-digit",
+                                        month: "2-digit",
+                                        year: "numeric",
+                                        hour: "2-digit",
+                                        minute: "2-digit",
+                                      })}
+                                    </p>
+                                  )}
                                 </div>
-                                {/* Internal Message Button */}
-                                {isMorningReport &&
-                                  (alert as any).data?.commander_id &&
-                                  user?.id !==
-                                    (alert as any).data.commander_id && (
-                                    <button
-                                      onClick={(e) => {
-                                        e.preventDefault();
-                                        e.stopPropagation();
-                                        setMsgRecipient({
-                                          id: (alert as any).data.commander_id,
-                                          name: (alert as any).data
-                                            .commander_name,
-                                        });
-                                        setMsgDefaults({
-                                          title: "דיווח בוקר טרם הושלם",
-                                          description: `שלום ${(alert as any).data.commander_name}, טרם הושלם דיווח בוקר עבור ${(alert as any).data.missing_count} שוטרים ביחידתך. נא להשלים את הדיווח בהקדם.`,
-                                        });
-                                        setMsgDialogOpen(true);
-                                      }}
-                                      className="w-8 h-8 rounded-lg flex items-center justify-center transition-all text-blue-600 hover:bg-blue-50 opacity-100 lg:opacity-0 lg:group-hover:opacity-100 shrink-0 mr-1"
-                                      title="שלח התראה פנימית"
-                                    >
-                                      <Send className="w-4 h-4" />
-                                    </button>
-                                  )}
-                                {/* WhatsApp Reminder Button */}
-                                {isMorningReport &&
-                                  (alert as any).data?.commander_phone &&
-                                  user?.id !==
-                                    (alert as any).data.commander_id && (
-                                    <button
-                                      onClick={(e) => {
-                                        e.preventDefault();
-                                        e.stopPropagation();
-                                        const rawPhone = (alert as any).data?.commander_phone;
-                                        const name = (alert as any).data?.commander_name;
-                                        const count = (alert as any).data?.missing_count;
-                                        const text = `שלום ${name}, טרם הושלם דיווח בוקר עבור ${count} שוטרים ביחידתך. נא להשלים את הדיווח בהקדם.`;
-                                        window.open(getWhatsAppUrl(rawPhone, text), "_blank");
-                                      }}
-                                      className="w-8 h-8 rounded-lg flex items-center justify-center transition-all text-emerald-600 hover:bg-emerald-50 opacity-100 lg:opacity-0 lg:group-hover:opacity-100 shrink-0 mr-1"
-                                      title="שלח תזכורת בווטסאפ"
-                                    >
-                                      <WhatsAppIcon className="w-4 h-4" />
-                                    </button>
-                                  )}
-                                <button
-                                  onClick={(e) => {
-                                    e.preventDefault();
-                                    e.stopPropagation();
-                                    if ((alert as any).data?.sick_employees) {
-                                      setSickEmployees(
-                                        (alert as any).data.sick_employees,
+                                <div className="flex flex-col items-center gap-2">
+                                  <div className="w-6 h-6 rounded-md bg-emerald-500/10 text-emerald-600 flex items-center justify-center shrink-0">
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                  </div>
+                                  <button
+                                    onClick={async (e) => {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      await markAsUnread(alert.id);
+                                      toast.success(
+                                        "ההתראה הוחזרה לרשימת הפעילות שלא נקראו",
                                       );
-                                      setSickModalOpen(true);
-                                      // Do not mark as read
-                                    } else {
-                                      setSelectedAlert(alert);
-                                      if (!isRead) toggleRead(alert.id);
-                                    }
-                                  }}
-                                  className="w-8 h-8 rounded-lg flex items-center justify-center transition-all text-blue-600 hover:bg-blue-50 opacity-100 lg:opacity-0 lg:group-hover:opacity-100 shrink-0 mr-1"
-                                  title="פתח הודעה"
-                                >
-                                  {alert.title.includes("הודעה") ? (
-                                    <Mail className="w-4 h-4" />
-                                  ) : (
-                                    <Eye className="w-4 h-4" />
-                                  )}
-                                </button>
-                                <button
-                                  onClick={(e) => {
-                                    e.preventDefault();
-                                    e.stopPropagation();
-                                    toggleRead(alert.id);
-                                  }}
-                                  className={cn(
-                                    "w-8 h-8 rounded-lg flex items-center justify-center transition-all opacity-100 lg:opacity-0 lg:group-hover:opacity-100 shrink-0",
-                                    isRead
-                                      ? "text-primary bg-primary/10"
-                                      : "text-muted-foreground hover:text-primary hover:bg-muted",
-                                  )}
-                                  title={isRead ? "סמן כלא נקרא" : "סמן כנקרא"}
-                                >
-                                  {isRead ? (
-                                    <CheckCircle2 className="w-4 h-4" />
-                                  ) : (
-                                    <Circle className="w-4 h-4 opacity-30" />
-                                  )}
-                                </button>
+                                    }}
+                                    title="סמן כלא נקרא"
+                                    className="w-6 h-6 rounded-md hover:bg-muted flex items-center justify-center text-muted-foreground hover:text-primary transition-colors opacity-0 group-hover:opacity-100"
+                                  >
+                                    <Undo2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
                               </div>
                             );
                           })}
                         </div>
-                      )
-                    ) : loadingHistory ? (
-                      <div className="p-12 flex flex-col items-center justify-center gap-3 opacity-50">
-                        <div className="w-8 h-8 rounded-full border-2 border-primary border-t-transparent animate-spin" />
-                        <span className="text-xs font-bold">
-                          טוען היסטוריה...
+                      )}
+                    </div>
+                    {alerts.length > 0 && notificationTab === "active" && (
+                      <div className="p-3 bg-card border-t border-border text-center">
+                        <span className="text-[9px] font-black text-muted-foreground uppercase tracking-widest">
+                          נא לטפל בבקשות הממתינות בהקדם
                         </span>
                       </div>
-                    ) : history.length === 0 ? (
-                      <div className="p-12 flex flex-col items-center justify-center gap-4 opacity-50">
-                        <div className="w-14 h-14 rounded-full bg-muted flex items-center justify-center text-muted-foreground">
-                          <History className="w-8 h-8" />
-                        </div>
-                        <div className="text-center">
-                          <p className="text-sm font-black text-foreground">
-                            אין היסטוריה
-                          </p>
-                          <p className="text-[10px] font-bold text-muted-foreground">
-                            לא נמצאו התראות שנקראו
-                          </p>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="flex flex-col">
-                        {history.map((alert) => {
-                          const config = getAlertConfig(alert);
-                          const Icon = config.icon;
-
-                          return (
-                            <div
-                              key={alert.id}
-                              className="p-4 flex flex-row-reverse gap-4 bg-muted/30 border-b border-border last:border-0 opacity-70 hover:opacity-100 transition-opacity group"
-                            >
-                              <div
-                                className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 grayscale opacity-70"
-                                style={{
-                                  backgroundColor: config.bg,
-                                  color: config.color,
-                                }}
-                              >
-                                <Icon className="w-4 h-4" />
-                              </div>
-                              <div className="flex-1 text-right">
-                                <h4 className="text-xs font-black text-foreground mb-1 leading-tight">
-                                  {alert.title}
-                                </h4>
-                                <p className="text-[10px] font-medium text-muted-foreground leading-relaxed">
-                                  {alert.description}
-                                </p>
-                                {alert.read_at && (
-                                  <p className="text-[9px] font-bold text-muted-foreground mt-2 flex items-center gap-1 justify-end">
-                                    <Clock className="w-3 h-3" />
-                                    נקרא:{" "}
-                                    {new Date(
-                                      alert.read_at.endsWith("Z")
-                                        ? alert.read_at
-                                        : alert.read_at + "Z",
-                                    ).toLocaleString("he-IL", {
-                                      day: "2-digit",
-                                      month: "2-digit",
-                                      year: "numeric",
-                                      hour: "2-digit",
-                                      minute: "2-digit",
-                                    })}
-                                  </p>
-                                )}
-                              </div>
-                              <div className="flex flex-col items-center gap-2">
-                                <div className="w-6 h-6 rounded-md bg-emerald-500/10 text-emerald-600 flex items-center justify-center shrink-0">
-                                  <CheckCircle2 className="w-3.5 h-3.5" />
-                                </div>
-                                <button
-                                  onClick={async (e) => {
-                                    e.preventDefault();
-                                    e.stopPropagation();
-                                    await markAsUnread(alert.id);
-                                    toast.success("ההתראה הוחזרה לרשימת הפעילות שלא נקראו");
-                                  }}
-                                  title="סמן כלא נקרא"
-                                  className="w-6 h-6 rounded-md hover:bg-muted flex items-center justify-center text-muted-foreground hover:text-primary transition-colors opacity-0 group-hover:opacity-100"
-                                >
-                                  <Undo2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
                     )}
-                  </div>
-                  {alerts.length > 0 && notificationTab === "active" && (
-                    <div className="p-3 bg-card border-t border-border text-center">
-                      <span className="text-[9px] font-black text-muted-foreground uppercase tracking-widest">
-                        נא לטפל בבקשות הממתינות בהקדם
-                      </span>
-                    </div>
-                  )}
-                </PopoverContent>
-              </Popover>
+                  </PopoverContent>
+                </Popover>
               )}
 
               {/* Theme Toggle Button */}
@@ -1319,9 +1409,10 @@ export default function MainLayout() {
         <main
           className={cn(
             "flex-grow bg-background custom-scrollbar px-3 lg:px-6 pt-5 lg:pt-6 pb-6",
-            (location.pathname === "/messaging" || location.pathname === "/feedback") &&
+            (location.pathname === "/messaging" ||
+              location.pathname === "/feedback") &&
               (new URLSearchParams(location.search).get("tab") === "messages" ||
-               !new URLSearchParams(location.search).get("tab"))
+                !new URLSearchParams(location.search).get("tab"))
               ? "overflow-hidden flex flex-col"
               : "overflow-y-auto",
           )}
@@ -1329,13 +1420,21 @@ export default function MainLayout() {
           <div
             className={cn(
               "w-full max-w-full mx-auto",
-              (location.pathname === "/messaging" || location.pathname === "/feedback") &&
-                (new URLSearchParams(location.search).get("tab") === "messages" ||
-                 !new URLSearchParams(location.search).get("tab")) &&
+              (location.pathname === "/messaging" ||
+                location.pathname === "/feedback") &&
+                (new URLSearchParams(location.search).get("tab") ===
+                  "messages" ||
+                  !new URLSearchParams(location.search).get("tab")) &&
                 "h-full flex flex-col",
             )}
           >
-            <Outlet context={{ isSidebarOpen, stats: supportStats, onSelectUser: (id: number | string) => setSelectedUserId(id) }} />
+            <Outlet
+              context={{
+                isSidebarOpen,
+                stats: supportStats,
+                onSelectUser: (id: number | string) => setSelectedUserId(id),
+              }}
+            />
           </div>
         </main>
         {/* Impersonation Banner */}
@@ -1427,12 +1526,14 @@ export default function MainLayout() {
                     השב לשולח
                   </Button>
                 )}
-              {selectedAlert?.link && (
-                selectedAlert.id?.startsWith("missed-birthdays") ? (
+              {selectedAlert?.link &&
+                (selectedAlert.id?.startsWith("missed-birthdays") ? (
                   <Button
                     className="w-full sm:flex-1 h-12 sm:h-11 rounded-2xl font-black shadow-lg shadow-primary/20 bg-gradient-to-l from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white border-0"
                     onClick={() => {
-                      setBdayEmployees(selectedAlert.data?.missed_birthdays || []);
+                      setBdayEmployees(
+                        selectedAlert.data?.missed_birthdays || [],
+                      );
                       setBdayModalOpen(true);
                       setSelectedAlert(null);
                       if (!readIds.includes(selectedAlert.id)) {
@@ -1447,8 +1548,13 @@ export default function MainLayout() {
                     className="w-full sm:flex-1 h-12 sm:h-11 rounded-2xl font-black shadow-lg shadow-primary/20"
                     onClick={() => {
                       let targetLink = selectedAlert.link;
-                      if (selectedAlert.data?.ticket_id && !targetLink.includes("ticket_id=")) {
-                        targetLink += (targetLink.includes("?") ? "&" : "?") + `ticket_id=${selectedAlert.data.ticket_id}`;
+                      if (
+                        selectedAlert.data?.ticket_id &&
+                        !targetLink.includes("ticket_id=")
+                      ) {
+                        targetLink +=
+                          (targetLink.includes("?") ? "&" : "?") +
+                          `ticket_id=${selectedAlert.data.ticket_id}`;
                       }
                       navigate(targetLink);
                       setSelectedAlert(null);
@@ -1486,8 +1592,7 @@ export default function MainLayout() {
                   >
                     למעבר לעמוד
                   </Button>
-                )
-              )}
+                ))}
             </DialogFooter>
           </DialogContent>
         </Dialog>
@@ -1500,8 +1605,6 @@ export default function MainLayout() {
           onOpenChange={setBdayModalOpen}
           weeklyBirthdays={bdayEmployees}
         />
-
-
 
         {/* Diagnostic Dossier Drawer */}
         <SupportUserDrawer

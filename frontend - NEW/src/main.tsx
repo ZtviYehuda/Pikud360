@@ -31,10 +31,11 @@ createRoot(document.getElementById("root")!).render(
   </ErrorBoundary>
 );
 
-// Register Service Worker for PWA (production only to avoid dev console log noise and HMR caching)
-if (import.meta.env.PROD && "serviceWorker" in navigator) {
+// Register Service Worker for PWA & mobile push notifications
+if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("/sw.js").catch(() => {});
+    const swUrl = import.meta.env.PROD ? "/sw.js" : "/sw-notifications.js";
+    navigator.serviceWorker.register(swUrl).catch(() => {});
   });
 }
 
