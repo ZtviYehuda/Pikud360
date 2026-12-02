@@ -8,7 +8,6 @@ import {
   Smartphone,
   CheckCircle2,
   Loader2,
-  Shield,
   Info,
   Save,
 } from "lucide-react";
@@ -229,48 +228,43 @@ export function NotificationSettings({
             </div>
           </SectionCard>
 
-          {/* Admin Settings Section */}
+          {/* Commander Daily Report Deadline Section */}
           {user?.is_admin && (
             <SectionCard
-              icon={Shield}
-              title="הגדרות מערכת קריטיות"
-              variant="danger"
+              icon={Clock}
+              title="תזכורת דיווח יומי למפקדים"
             >
-              <div className="flex flex-col md:flex-row items-center justify-between gap-4 p-4 bg-destructive/[0.02] rounded-xl border border-destructive/10">
-                <div className="flex items-center gap-3.5">
-                  <div className="p-2.5 bg-background rounded-xl shrink-0 border border-destructive/10">
-                    <Clock className="w-5 h-5 text-destructive" />
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="p-2.5 bg-primary/10 text-primary rounded-xl shrink-0">
+                    <Clock className="w-5 h-5" />
                   </div>
                   <div className="space-y-0.5 text-right">
-                    <h4 className="text-xs sm:text-sm font-black text-destructive tracking-tight">
-                      שעת יעד לדיווח בוקר
+                    <h4 className="text-xs sm:text-sm font-black text-foreground tracking-tight">
+                      שעת יעד להזנת נתוני יחידה
                     </h4>
-                    <p className="text-muted-foreground text-[10px] sm:text-xs font-medium max-w-sm">
-                      קביעת השעה הרשמית בה המערכת תתחיל להפיץ התראות על חוסר
-                      דיווח בוקר.
+                    <p className="text-muted-foreground text-[11px] sm:text-xs font-medium leading-relaxed">
+                      השעה שבה המפקד נדרש להזין את נתוני היחידה שלו. במידה והדיווח לא בוצע עד שעה זו, תישלח אליו תזכורת.
                     </p>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-3 w-full md:w-auto">
-                  <div className="relative group flex-1 md:flex-none text-right">
-                    <p className="text-[9px] font-black text-destructive/60 uppercase mb-1 mr-1">
-                      שעת יעד
-                    </p>
-                    <Input
-                      type="time"
-                      value={localDeadline}
-                      onChange={(e) => setLocalDeadline(e.target.value)}
-                      className="w-full md:w-28 h-9 bg-background rounded-lg border-destructive/20 font-black text-sm text-center focus:ring-destructive/20 transition-all font-mono"
-                    />
-                  </div>
+                <div className="flex items-center gap-2.5 w-full sm:w-auto justify-end shrink-0">
+                  <Input
+                    type="time"
+                    value={localDeadline}
+                    onChange={(e) => setLocalDeadline(e.target.value)}
+                    aria-label="שעת יעד להזנת נתוני יחידה"
+                    className="w-28 h-9 bg-background rounded-xl border-border/60 font-black text-sm text-center font-mono"
+                  />
 
                   <AnimatePresence mode="wait">
                     {hasChanges && (
                       <motion.div
-                        initial={{ opacity: 0, scale: 0.9, x: 20 }}
-                        animate={{ opacity: 1, scale: 1, x: 0 }}
-                        exit={{ opacity: 0, scale: 0.9, x: 20 }}
+                        initial={{ opacity: 0, scale: 0.95 }}
+                        animate={{ opacity: 1, scale: 1 }}
+                        exit={{ opacity: 0, scale: 0.95 }}
+                        className="flex items-center"
                       >
                         <Button
                           onClick={() =>
@@ -279,9 +273,10 @@ export function NotificationSettings({
                               localDeadline,
                             )
                           }
-                          className="h-9 px-4 rounded-lg bg-destructive text-white hover:bg-destructive/90 font-black text-xs"
+                          size="sm"
+                          className="h-9 px-4 rounded-xl font-black text-xs gap-1.5 cursor-pointer"
                         >
-                          <Save className="w-3.5 h-3.5 ml-1.5" />
+                          <Save className="w-3.5 h-3.5" />
                           עדכן
                         </Button>
                       </motion.div>
