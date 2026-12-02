@@ -55,6 +55,7 @@ import {
   Search,
   Loader2,
   ShieldCheck,
+  User,
 } from "lucide-react";
 import {
   Dialog,
@@ -640,8 +641,8 @@ export default function MainLayout() {
                 className="flex items-center gap-3 min-w-0 flex-grow"
               >
                 <div className="w-9 h-9 rounded-full bg-primary/10 border border-primary/20 flex items-center justify-center text-primary font-bold text-xs shrink-0 shadow-2xs transition-transform group-hover:scale-105">
-                  {user?.is_admin
-                    ? "💬"
+                  {user?.is_admin || (!user?.first_name?.[0] && !user?.last_name?.[0])
+                    ? <User className="w-4 h-4" aria-hidden="true" />
                     : `${user?.first_name?.[0] ?? ""}${user?.last_name?.[0] ?? ""}`}
                 </div>
                 <div className="flex flex-col min-w-0 text-right">
@@ -673,8 +674,8 @@ export default function MainLayout() {
               }}
               className="w-10 h-10 rounded-2xl bg-primary/10 border border-primary/20 flex items-center justify-center text-primary font-bold text-xs shrink-0 transition-transform hover:scale-105 active:scale-95"
             >
-              {user?.is_admin
-                ? "💬"
+              {user?.is_admin || (!user?.first_name?.[0] && !user?.last_name?.[0])
+                ? <User className="w-4 h-4" aria-hidden="true" />
                 : `${user?.first_name?.[0] ?? ""}${user?.last_name?.[0] ?? ""}`}
             </Link>
           )}
